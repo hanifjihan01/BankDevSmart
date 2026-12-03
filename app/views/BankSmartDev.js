@@ -518,7 +518,7 @@ export default function BankSmartDev() {
         {screen === 'done' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>✓</Text></View><Text style={styles.heroTitle}>Pengajuan selesai!</Text><Text style={styles.body}>Simulasi {flow === 'only' ? 'CC Only' : 'CC Bundling'} telah selesai. Nomor referensi kamu:</Text><View style={styles.summaryTop}><Text style={styles.summaryRef}>NOMOR REFERENSI</Text><Text style={styles.summaryRefValue}>HARD-{flow === 'only' ? 'CC' : 'BND'}-000123</Text><Text style={styles.body}>Status: Berhasil disubmit (simulasi)</Text></View><ActionButton title="KEMBALI KE BERANDA DEMO" onPress={() => { setScreen('home'); setStep(-1); setOtp(''); setSigned(false); }} /></>}
       </ScrollView>
 
-      {screen !== 'done' && screen !== 'login' && screen !== 'pin' && <View style={styles.footer}>
+      {screen !== 'splash' && screen !== 'done' && screen !== 'login' && screen !== 'pin' && <View style={styles.footer}>
         {screen !== 'home' && <ActionButton title="KEMBALI" secondary onPress={goBack} />}
         <ActionButton title={screen === 'form' && currentStage.optional ? 'LEWATI' : screen === 'summary' ? 'KIRIM PENGAJUAN' : screen === 'otp' ? 'VERIFIKASI' : screen === 'privy' ? 'TANDA TANGANI' : screen === 'account' ? 'SELESAI' : 'LANJUT'} onPress={next} disabled={isSubmitting || (screen === 'otp' ? otp.length !== 6 : false)} />
       </View>}
