@@ -1,3 +1,4 @@
+const { realpathSync } = require('node:fs');
 const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 
 /**
@@ -8,4 +9,5 @@ const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
  */
 const config = {};
 
-module.exports = mergeConfig(getDefaultConfig(__dirname), config);
+// Match the Windows path casing used when resolving dependency files.
+module.exports = mergeConfig(getDefaultConfig(realpathSync.native(__dirname)), config);

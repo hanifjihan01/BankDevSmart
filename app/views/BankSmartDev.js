@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -11,32 +11,37 @@ import {
   ActivityIndicator,
   Alert,
   Keyboard,
-  TouchableWithoutFeedback,
+  KeyboardAvoidingView,
   Image,
-  Modal,
+  Linking,
 } from 'react-native';
 import Spinner from 'react-native-loading-spinner-overlay';
+import { errorCodes, isErrorWithCode, pick } from '@react-native-documents/picker';
+import { launchCamera } from 'react-native-image-picker';
+import { applicationPayload, bankApi, confirmationPageUrl, usesSampleDocuments } from '../services/bankApi';
+import UploadPreview from './UploadPreview';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop, Text as SvgText } from 'react-native-svg';
 
 const PRIMARY = '#1456A0';
 const INK = '#25243a';
 const MUTED = '#777783';
-const DEMO_USERNAME = 'demo';
-const DEMO_PASSWORD = '123456';
-const DEMO_PIN = '123456';
-const DEMO_UPLOAD_SAMPLES = {
-  'Foto KTP': [
-    { kind: 'image', source: require('../assets/images/valid-guideline-ktp.png'), name: 'foto-ktp-simulasi.png', size: 428000 },
-    { kind: 'image', source: require('../assets/images/selfie_ktp_correct_1.png'), name: 'foto-ktp-simulasi-2.png', size: 512000 },
-  ],
-  'Foto selfie': [
-    { kind: 'image', source: require('../assets/images/dukcapil_correct_selfie.png'), name: 'foto-selfie-simulasi.png', size: 386000 },
-    { kind: 'image', source: require('../assets/images/selfie_ktp_correct_2.png'), name: 'foto-selfie-simulasi-2.png', size: 465000 },
-  ],
-  'Dokumen penghasilan': [
-    { kind: 'document', source: require('../assets/images/ic_valid_slipgaji.png'), name: 'slip-gaji-simulasi.pdf', size: 284000 },
-    { kind: 'document', source: require('../assets/images/pdf.png'), name: 'dokumen-penghasilan-simulasi.pdf', size: 196000 },
-  ],
+const FIELD_DEPENDENCIES = {
+  'npwp.Nomor NPWP': 'npwp.Memiliki NPWP?',
+  'workPrevious.Nama perusahaan sebelumnya': 'workPrevious.Pernah bekerja sebelumnya?',
+  'workPrevious.Jabatan sebelumnya': 'workPrevious.Pernah bekerja sebelumnya?',
+  'additionalCard.Nama pemegang kartu tambahan': 'additionalCard.Ajukan kartu tambahan?',
+  'additionalCard.Hubungan dengan pemegang kartu': 'additionalCard.Ajukan kartu tambahan?',
+  'payment.Sumber rekening': 'payment.Aktifkan pembayaran otomatis?',
+};
+
+function isFieldDisabled(key, values) {
+  return values[FIELD_DEPENDENCIES[key]] === 'Tidak';
+}
+
+const SAMPLE_DOCUMENTS = {
+  'Foto KTP': { name: 'ktp-contoh.png', kind: 'image', source: require('../assets/images/valid-guideline-ktp.png') },
+  'Foto selfie': { name: 'selfie-contoh.png', kind: 'image', source: require('../assets/images/dukcapil_correct_selfie.png') },
+  'Dokumen penghasilan': { name: 'penghasilan-contoh.pdf', kind: 'document', source: require('../assets/images/penghasilan-contoh-preview.png') },
 };
 const STAGES = {
   only: [
@@ -68,39 +73,35 @@ const STAGES = {
   ],
 };
 
-const defaults = {
-  'personal.Nama lengkap': 'Andi Pratama',
-  'personal.NIK': '3174010101900001',
-  'personal.Tanggal lahir': '01/01/1990',
-  'personal.Nomor handphone': '081234567890',
-  'personal.Email': 'andi@example.com',
-  'personal.Alamat sesuai KTP': 'Jl. Contoh No. 10, Jakarta',
-  'npwp.Memiliki NPWP?': 'Ya',
-  'npwp.Nomor NPWP': '12.345.678.9-012.000',
-  'work.Jenis pekerjaan': 'Pegawai swasta',
-  'work.Nama perusahaan': 'Perusahaan Contoh',
-  'work.Jabatan': 'Programmer',
-  'work.Lama bekerja': '1–3 tahun',
-  'work.Penghasilan bulanan': 'Rp5–10 juta',
-  'workPrevious.Pernah bekerja sebelumnya?': 'Tidak',
-  'emergency.Nama kontak darurat': 'Budi Pratama',
-  'emergency.Hubungan': 'Saudara',
-  'emergency.Nomor telepon': '081298765432',
-  'additionalCard.Ajukan kartu tambahan?': 'Tidak',
-  'payment.Aktifkan pembayaran otomatis?': 'Tidak',
-  'transaction.Tujuan pembukaan rekening': 'Transaksi harian',
-  'transaction.Sumber dana': 'Gaji',
-  'transaction.Perkiraan transaksi bulanan': 'Di bawah Rp10 juta',
-  'facility.Tertarik fasilitas perlindungan?': 'Tidak',
-  'insurance.Pilih perlindungan': 'Tidak memilih',
-  'heirs.Nama ahli waris': 'Budi Pratama',
-  'heirs.Hubungan keluarga': 'Saudara',
-};
+function formatBirthDate(value) {
+  const digits = value.replace(/\D/g, '').slice(0, 8);
+  return [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+}
 
-function ActionButton({ title, onPress, secondary = false, disabled = false }) {
+function isValidBirthDate(value) {
+  if (!/^\d{2}\/\d{2}\/\d{4}$/.test(value)) return false;
+  const [day, month, year] = value.split('/').map(Number);
+  const date = new Date(year, month - 1, day);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day && date < today;
+}
+
+function validateFormField(stage, [label, type], values) {
+  const key = `${stage.id}.${label}`;
+  if (stage.optional || isFieldDisabled(key, values)) return '';
+
+  const value = values[key];
+  if (type === 'upload' ? !value : !value?.trim()) return '*Wajib diisi';
+  if (key === 'personal.NIK' && !/^\d{16}$/.test(value)) return 'Must be 16 digits';
+  if (type === 'date' && !isValidBirthDate(value)) return 'Masukkan tanggal yang valid sebelum hari ini (DD/MM/YYYY).';
+  return '';
+}
+
+function ActionButton({ title, onPress, disabled = false }) {
   return (
-    <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.action, secondary && styles.secondaryAction, disabled && styles.disabled]}>
-      <Text style={[styles.actionText, secondary && styles.secondaryText]}>{title}</Text>
+    <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.action, disabled && styles.disabled]}>
+      <Text style={styles.actionText}>{title}</Text>
     </TouchableOpacity>
   );
 }
@@ -163,21 +164,27 @@ export default function BankSmartDev() {
   const [screen, setScreen] = useState('splash');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [pin, setPin] = useState('');
   const passwordInput = useRef(null);
-  const [pendingUpload, setPendingUpload] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
-  const [pinError, setPinError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [flow, setFlow] = useState('only');
   const [step, setStep] = useState(-1);
-  const [values, setValues] = useState(defaults);
-  const [product, setProduct] = useState('BankSmartDev Mastercard');
+  const [values, setValues] = useState({});
+  const [showFormErrors, setShowFormErrors] = useState(false);
+  const [summaryEditOriginal, setSummaryEditOriginal] = useState(null);
+  const [uploadPreview, setUploadPreview] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [product, setProduct] = useState(null);
+  const [token, setToken] = useState('');
+  const [reference, setReference] = useState('');
+  const [confirmation, setConfirmation] = useState(null);
+  const submissionId = useRef('');
   const [otp, setOtp] = useState('');
   const [signed, setSigned] = useState(false);
   const stages = STAGES[flow];
-  const progress = useMemo(() => step < 0 ? 0 : Math.round(((step + 1) / (stages.length + 5)) * 100), [step, stages.length]);
+  const isFinalSubmission = (screen === 'privy' && flow === 'only') || screen === 'account';
+  const totalSteps = stages.length + (flow === 'bundling' ? 4 : 3);
 
   useEffect(() => {
     if (screen !== 'splash') return undefined;
@@ -186,12 +193,14 @@ export default function BankSmartDev() {
   }, [screen]);
 
   const advance = () => {
-    if (screen === 'splash' || screen === 'login' || screen === 'pin') { return; }
-    if (screen === 'home') { setScreen('product'); return; }
+    if (screen === 'splash' || screen === 'login') { return; }
     if (screen === 'product') { setScreen('description'); return; }
     if (screen === 'description') { setStep(0); setScreen('form'); return; }
     if (screen === 'form') {
-      if (step + 1 < stages.length) setStep(step + 1);
+      if (summaryEditOriginal) {
+        setSummaryEditOriginal(null);
+        setScreen('summary');
+      } else if (step + 1 < stages.length) setStep(step + 1);
       else setScreen('summary');
       return;
     }
@@ -201,26 +210,101 @@ export default function BankSmartDev() {
     if (screen === 'account') { setScreen('done'); }
   };
 
-  const next = () => {
+  const startFlow = selectedFlow => {
+    setFlow(selectedFlow);
+    setValues({
+      'npwp.Memiliki NPWP?': 'Ya',
+      'workPrevious.Pernah bekerja sebelumnya?': 'Ya',
+      'additionalCard.Ajukan kartu tambahan?': 'Ya',
+      'payment.Aktifkan pembayaran otomatis?': 'Ya',
+      'facility.Tertarik fasilitas perlindungan?': 'Ya',
+    });
+    setSummaryEditOriginal(null);
+    setOtp('');
+    setSigned(false);
+    setReference('');
+    setConfirmation(null);
+    setStep(-1);
+    setProduct(products[0] ?? null);
+    // This identifier only deduplicates retries. API access requires authentication.
+    submissionId.current = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+      const digit = Math.floor(Math.random() * 16);
+      return (char === 'x' ? digit : (digit & 3) | 8).toString(16);
+    });
+    setScreen('product');
+  };
+
+  const editSummarySection = index => {
+    setShowFormErrors(false);
+    setSummaryEditOriginal(values);
+    setStep(index);
+    setScreen('form');
+  };
+
+  const next = async (selectedFlow = 'only') => {
     if (isSubmitting) return;
-    const shouldShowLoading = ['form', 'summary', 'otp', 'privy', 'account'].includes(screen);
-    if (!shouldShowLoading) {
-      advance();
+    if (screen === 'product' && !product) return;
+    if (screen === 'form' && currentStage.fields.some(field => validateFormField(currentStage, field, values))) {
+      setShowFormErrors(true);
+      return;
+    }
+    if (screen === 'otp' && otp !== '123456') {
+      Alert.alert('Kode simulasi salah', 'Masukkan 123456 untuk melanjutkan.');
       return;
     }
     Keyboard.dismiss();
+    setShowFormErrors(false);
     setIsSubmitting(true);
-    setTimeout(() => {
+    try {
+      if (isFinalSubmission) {
+        const body = applicationPayload({ submissionId: submissionId.current, product, flow, stages, values });
+        const result = await bankApi('/applications', { token, body, method: 'POST' });
+        setReference(result.reference);
+        setConfirmation(result);
+      } else {
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+      if (screen === 'home') startFlow(selectedFlow);
+      else advance();
+    } catch (error) {
+      if (error.fields?.['form.personal.NIK']) {
+        Alert.alert('NIK tidak valid', 'Masukkan NIK yang terdiri dari 16 digit.', [
+          { text: 'Perbaiki NIK', onPress: () => editSummarySection(stages.findIndex(stage => stage.id === 'personal')) },
+        ]);
+      } else {
+        Alert.alert('Pengajuan belum tersimpan', error.message);
+      }
+    } finally {
       setIsSubmitting(false);
-      advance();
-    }, 850);
+    }
+  };
+
+  const retryConfirmationEmail = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const result = await bankApi('/applications/' + reference + '/confirmation-email', { token, method: 'POST' });
+      setConfirmation(result);
+      if (result.email_status === 'pending') {
+        Alert.alert('Email belum terkirim', 'Coba kirim ulang beberapa saat lagi.');
+      }
+    } catch (error) {
+      Alert.alert('Email belum terkirim', error.message);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const goBack = () => {
-    if (screen === 'home') setScreen('pin');
-    else if (screen === 'pin') setScreen('login');
-    else if (screen === 'product') setScreen('home');
+    if (isSubmitting) return;
+    setShowFormErrors(false);
+    if (screen === 'product') setScreen('home');
     else if (screen === 'description') setScreen('product');
+    else if (screen === 'form' && summaryEditOriginal) {
+      setValues(summaryEditOriginal);
+      setSummaryEditOriginal(null);
+      setScreen('summary');
+    }
     else if (screen === 'form' && step > 0) setStep(step - 1);
     else if (screen === 'form') setScreen('description');
     else if (screen === 'summary') { setStep(stages.length - 1); setScreen('form'); }
@@ -230,58 +314,50 @@ export default function BankSmartDev() {
     else if (screen === 'done') setScreen(flow === 'bundling' ? 'account' : 'privy');
   };
 
-  const submitLogin = () => {
+  const submitLogin = async () => {
     if (isSubmitting) return;
-    if (username.trim().toLowerCase() === DEMO_USERNAME && password === DEMO_PASSWORD) {
-      Keyboard.dismiss();
-      setLoginError('');
-      setPin('');
-      setPinError('');
-      setIsSubmitting(true);
-      setTimeout(() => {
-        setIsSubmitting(false);
-        setScreen('pin');
-      }, 850);
-      return;
+    Keyboard.dismiss();
+    setLoginError('');
+    setIsSubmitting(true);
+    try {
+      const session = await bankApi('/login', { method: 'POST', body: { email: username.trim(), password } });
+      const catalog = await bankApi('/products', { token: session.token });
+      setToken(session.token);
+      setProducts(catalog);
+      setPassword('');
+      setScreen('home');
+    } catch (error) {
+      setLoginError(error.message);
+    } finally {
+      setIsSubmitting(false);
     }
-    setLoginError('Username atau password salah. Gunakan akun demo di bawah.');
-  };
-
-  const submitPin = () => {
-    if (isSubmitting) return;
-    if (pin === DEMO_PIN) {
-      Keyboard.dismiss();
-      setPinError('');
-      setIsSubmitting(true);
-      setTimeout(() => {
-        setIsSubmitting(false);
-        setScreen('home');
-      }, 850);
-      return;
-    }
-    setPinError('PIN salah. Gunakan PIN demo yang ditampilkan di bawah.');
   };
 
   const confirmLogout = () => {
-    Alert.alert('Keluar dari akun?', 'Kamu akan kembali ke halaman login dan data demo direset.', [
+    Alert.alert('Keluar dari akun?', 'Kamu akan kembali ke halaman login. Isian yang belum dikirim akan dikosongkan.', [
       { text: 'Batal', style: 'cancel' },
       {
         text: 'Keluar',
         style: 'destructive',
-        onPress: () => {
+        onPress: async () => {
+          try {
+            await bankApi('/logout', { token, method: 'POST' });
+          } catch (error) {
+            if (error.status !== 401) { Alert.alert('Gagal keluar', error.message); return; }
+          }
           Keyboard.dismiss();
           setUsername('');
           setPassword('');
-          setPin('');
           setOtp('');
-          setPinError('');
           setLoginError('');
           setSigned(false);
           setStep(-1);
           setFlow('only');
-          setProduct('BankSmartDev Mastercard');
-          setValues(defaults);
-          setPendingUpload(null);
+          setProduct(null);
+          setValues({});
+          setToken('');
+          setProducts([]);
+          setReference('');
           setIsSubmitting(false);
           setScreen('login');
         },
@@ -289,23 +365,69 @@ export default function BankSmartDev() {
     ]);
   };
 
-  const setField = (stageId, label, value) => setValues(current => ({ ...current, [`${stageId}.${label}`]: value }));
-  const handleUpload = (stageId, label) => {
-    setPendingUpload({ fieldKey: `${stageId}.${label}`, label, sampleIndex: 0 });
-  };
-  const chooseAnotherUploadSample = () => {
-    setPendingUpload(current => {
-      if (!current) return current;
-      const samples = DEMO_UPLOAD_SAMPLES[current.label] || [];
-      return { ...current, sampleIndex: (current.sampleIndex + 1) % Math.max(samples.length, 1) };
+  const setField = (stageId, label, value) => {
+    const key = `${stageId}.${label}`;
+    setValues(current => {
+      if (isFieldDisabled(key, current)) return current;
+      const updated = { ...current, [key]: value };
+      if (value === 'Tidak') {
+        for (const [field, choice] of Object.entries(FIELD_DEPENDENCIES)) {
+          if (choice === key) updated[field] = '';
+        }
+      }
+      return updated;
     });
   };
-  const confirmUpload = () => {
-    if (!pendingUpload) return;
-    const sample = DEMO_UPLOAD_SAMPLES[pendingUpload.label]?.[pendingUpload.sampleIndex];
-    if (!sample) return;
-    setValues(current => ({ ...current, [pendingUpload.fieldKey]: sample }));
-    setPendingUpload(null);
+  const capturePhoto = async (stageId, label) => {
+    try {
+      const result = await launchCamera({
+        mediaType: 'photo',
+        cameraType: label === 'Foto selfie' ? 'front' : 'back',
+        maxWidth: 2400,
+        maxHeight: 2400,
+        quality: 0.9,
+        saveToPhotos: false,
+      });
+      if (result.didCancel) return;
+      const photo = result.assets?.[0];
+      if (result.errorCode || !photo?.uri) {
+        Alert.alert('Kamera tidak dapat dibuka', 'Coba lagi atau pilih foto dari galeri.');
+        return;
+      }
+      const type = photo.type || 'image/jpeg';
+      if (!['image/jpeg', 'image/png'].includes(type) || (photo.fileSize ?? 0) > 10 * 1024 * 1024) {
+        Alert.alert('Foto tidak dapat digunakan', 'Gunakan foto JPG atau PNG maksimal 10 MB.');
+        return;
+      }
+      const name = photo.fileName || (type === 'image/png' ? 'foto.png' : 'foto.jpg');
+      setUploadPreview({ stageId, label, file: { uri: photo.uri, name, type, size: photo.fileSize, kind: 'image' } });
+    } catch {
+      Alert.alert('Kamera tidak dapat dibuka', 'Coba lagi atau pilih foto dari galeri.');
+    }
+  };
+  const pickUpload = async (stageId, label) => {
+    const isDocument = label === 'Dokumen penghasilan';
+    const allowedTypes = isDocument ? ['application/pdf'] : ['image/jpeg', 'image/png'];
+    try {
+      const [file] = await pick({ mode: 'import', type: allowedTypes });
+      if (file.error || file.hasRequestedType === false || (file.size ?? 0) > 10 * 1024 * 1024) {
+        Alert.alert('File tidak dapat digunakan', isDocument ? 'Pilih PDF maksimal 10 MB.' : 'Pilih JPG atau PNG maksimal 10 MB.');
+        return;
+      }
+      const type = file.type || (isDocument ? 'application/pdf' : /\.png$/i.test(file.name ?? '') ? 'image/png' : 'image/jpeg');
+      const name = file.name || (isDocument ? 'dokumen.pdf' : type === 'image/png' ? 'foto.png' : 'foto.jpg');
+      setUploadPreview({ stageId, label, file: { uri: file.uri, name, type, size: file.size, kind: isDocument ? 'document' : 'image' } });
+    } catch (error) {
+      if (isErrorWithCode(error) && [errorCodes.OPERATION_CANCELED, errorCodes.IN_PROGRESS].includes(error.code)) return;
+      Alert.alert('Gagal membuka file', 'Coba pilih file lain dari perangkat.');
+    }
+  };
+  const handleUpload = (stageId, label, takePhoto = false) => {
+    if (usesSampleDocuments) {
+      setUploadPreview({ stageId, label, file: SAMPLE_DOCUMENTS[label] });
+      return;
+    }
+    return takePhoto ? capturePhoto(stageId, label) : pickUpload(stageId, label);
   };
   const formatFileSize = size => {
     if (!size) return '';
@@ -313,18 +435,36 @@ export default function BankSmartDev() {
       ? `${(size / (1024 * 1024)).toFixed(1)} MB`
       : `${Math.max(1, Math.round(size / 1024))} KB`;
   };
-  const pendingUploadSamples = pendingUpload ? DEMO_UPLOAD_SAMPLES[pendingUpload.label] || [] : [];
-  const activeUploadSample = pendingUploadSamples[pendingUpload?.sampleIndex || 0];
   const currentStage = stages[Math.max(step, 0)];
 
   const renderField = (stage, [label, type, options]) => {
     const key = `${stage.id}.${label}`;
+    const isNik = key === 'personal.NIK';
+    const isDisabled = isFieldDisabled(key, values);
+    const error = (showFormErrors || (isNik && values[key]))
+      ? validateFormField(stage, [label, type], values)
+      : '';
+    const errorText = error ? (
+      <Text style={[styles.hint, styles.fieldError, type !== 'choice' && type !== 'upload' && styles.inputErrorInset]} accessibilityLiveRegion="polite">{error}</Text>
+    ) : null;
     if (type === 'choice') return (
       <View key={key} style={styles.fieldBlock}>
         <Text style={styles.label}>{label}</Text>
         <View style={styles.options}>
-          {options.map(option => <TouchableOpacity key={option} onPress={() => setField(stage.id, label, option)} style={[styles.option, values[key] === option && styles.selectedOption]}><Text style={[styles.optionText, values[key] === option && styles.selectedOptionText]}>{option}</Text></TouchableOpacity>)}
+          {options.map(option => (
+            <TouchableOpacity
+              key={option}
+              onPress={() => setField(stage.id, label, option)}
+              disabled={isDisabled}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: values[key] === option, disabled: isDisabled }}
+              style={[styles.option, values[key] === option && styles.selectedOption, isDisabled && styles.disabled]}
+            >
+              <Text style={[styles.optionText, values[key] === option && styles.selectedOptionText]}>{option}</Text>
+            </TouchableOpacity>
+          ))}
         </View>
+        {errorText}
       </View>
     );
     if (type === 'upload') return (
@@ -332,10 +472,10 @@ export default function BankSmartDev() {
         <Text style={styles.label}>{label}</Text>
         <View style={styles.uploadCard}>
           {values[key]?.kind === 'image' ? (
-            <Image source={values[key].source} style={styles.uploadThumbnail} resizeMode="cover" />
+            <Image source={values[key].source ?? { uri: values[key].uri }} style={styles.uploadThumbnail} resizeMode="cover" />
           ) : (
             <View style={styles.uploadFileIcon}>
-              <Text style={styles.uploadFileType}>{values[key]?.kind === 'document' ? 'PDF' : 'JPG'}</Text>
+              <Text style={styles.uploadFileType}>{label === 'Dokumen penghasilan' ? 'PDF' : 'JPG'}</Text>
             </View>
           )}
           <View style={styles.uploadDetails}>
@@ -343,52 +483,98 @@ export default function BankSmartDev() {
               {values[key]?.name || (label.toLowerCase().includes('foto') ? 'Belum ada foto' : 'Belum ada dokumen')}
             </Text>
             <Text style={styles.uploadFileMeta} numberOfLines={1}>
-              {values[key] ? `${values[key].kind === 'image' ? 'Foto' : 'PDF'}${formatFileSize(values[key].size) ? ` · ${formatFileSize(values[key].size)}` : ''} · Tersimpan lokal` : label.toLowerCase().includes('foto') ? 'JPG atau PNG · Tersimpan lokal' : 'Pilih dokumen PDF'}
+              {values[key] ? `${values[key].kind === 'image' ? 'Foto' : 'PDF'}${formatFileSize(values[key].size) ? ` · ${formatFileSize(values[key].size)}` : ''}` : label.toLowerCase().includes('foto') ? 'JPG atau PNG' : 'Pilih dokumen PDF'}
             </Text>
             {values[key] && (
-              <TouchableOpacity onPress={() => setField(stage.id, label, null)} accessibilityRole="button">
-                <Text style={styles.uploadRemove}>Hapus file</Text>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity onPress={() => setUploadPreview({ stageId: stage.id, label, file: values[key], reviewOnly: true })} accessibilityRole="button">
+                  <Text style={styles.uploadView}>Lihat pratinjau</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setField(stage.id, label, null)} accessibilityRole="button">
+                  <Text style={styles.uploadRemove}>Hapus file</Text>
+                </TouchableOpacity>
+              </>
             )}
           </View>
-          <TouchableOpacity
-            onPress={() => handleUpload(stage.id, label)}
-            style={styles.uploadButton}
-            accessibilityRole="button"
-            accessibilityLabel={label.toLowerCase().includes('foto') ? 'Pilih foto' : 'Pilih dokumen PDF'}
-          >
-            <Text style={styles.uploadButtonText}>{values[key] ? 'GANTI' : 'PILIH'}</Text>
-          </TouchableOpacity>
+          <View style={styles.uploadActions}>
+            {label !== 'Dokumen penghasilan' && (
+              <TouchableOpacity
+                onPress={() => handleUpload(stage.id, label, true)}
+                style={styles.uploadButton}
+                accessibilityRole="button"
+                accessibilityLabel={`Ambil ${label.toLowerCase()}`}
+              >
+                <Text style={styles.uploadButtonText}>AMBIL FOTO</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity
+              onPress={() => handleUpload(stage.id, label)}
+              style={[styles.uploadButton, styles.uploadButtonOutline]}
+              accessibilityRole="button"
+              accessibilityLabel={`Upload ${label.toLowerCase()}`}
+            >
+              <Text style={[styles.uploadButtonText, styles.uploadButtonOutlineText]}>UPLOAD</Text>
+            </TouchableOpacity>
+          </View>
         </View>
+        {errorText}
       </View>
     );
     return (
       <View key={key} style={styles.fieldBlock}>
         <Text style={styles.label}>{label}</Text>
-        <TextInput value={values[key] || ''} onChangeText={value => setField(stage.id, label, value)} keyboardType={type === 'number' || type === 'phone' ? 'phone-pad' : 'default'} placeholder={`Masukkan ${label.toLowerCase()}`} placeholderTextColor="#999" style={styles.input} />
+        <TextInput
+          value={values[key] || ''}
+          onChangeText={value => setField(stage.id, label, type === 'date' ? formatBirthDate(value) : isNik ? value.replace(/\D/g, '').slice(0, 16) : value)}
+          editable={!isDisabled}
+          accessibilityState={{ disabled: isDisabled }}
+          keyboardType={type === 'date' || isNik ? 'number-pad' : type === 'email' ? 'email-address' : type === 'number' || type === 'phone' ? 'phone-pad' : 'default'}
+          maxLength={isNik ? 16 : undefined}
+          placeholder={isDisabled ? '' : type === 'date' ? 'DD/MM/YYYY' : `Masukkan ${label.toLowerCase()}`}
+          placeholderTextColor="#999"
+          style={[styles.input, isDisabled && styles.disabledInput]}
+        />
+        {errorText}
       </View>
     );
   };
 
-  const pageTitle = screen === 'splash' ? 'BankSmartDev' : screen === 'login' ? 'Login' : screen === 'pin' ? 'Verifikasi PIN' : screen === 'home' ? 'BankSmartDev' : screen === 'product' ? 'Pilih Kartu Kredit' : screen === 'description' ? 'Informasi Produk' : screen === 'form' ? currentStage.title : screen === 'summary' ? 'Ringkasan Pengajuan' : screen === 'otp' ? 'Verifikasi OTP' : screen === 'privy' ? 'Tanda Tangan Digital' : screen === 'account' ? 'Pembukaan Rekening' : 'Pengajuan Selesai';
-  const stepNumber = screen === 'form' ? step + 1 : screen === 'summary' ? stages.length + 1 : screen === 'otp' ? stages.length + 2 : screen === 'privy' ? stages.length + 3 : screen === 'account' ? stages.length + 4 : screen === 'done' ? stages.length + 5 : 0;
+  const pageTitle = screen === 'splash' ? 'BankSmartDev' : screen === 'login' ? 'Login' : screen === 'home' ? 'BankSmartDev' : screen === 'product' ? 'Pilih Kartu Kredit' : screen === 'description' ? 'Informasi Produk' : screen === 'form' ? currentStage.title : screen === 'summary' ? 'Ringkasan Pengajuan' : screen === 'otp' ? 'Verifikasi OTP' : screen === 'privy' ? 'Tanda Tangan Digital' : screen === 'account' ? 'Pembukaan Rekening' : 'Pengajuan Selesai';
+  const stepNumber = screen === 'form' ? step + 1 : screen === 'summary' ? stages.length + 1 : screen === 'otp' ? stages.length + 2 : screen === 'privy' ? stages.length + 3 : screen === 'account' ? stages.length + 4 : 0;
+  const progress = stepNumber / totalSteps * 100;
+
+  const showHeader = screen !== 'splash' && screen !== 'login';
+  const isApplicationStep = showHeader && screen !== 'home' && screen !== 'done';
 
   return (
-    <SafeAreaView style={[styles.safe, screen === 'splash' && styles.splashSafe, (screen === 'login' || screen === 'pin') && styles.loginSafe]}>
+    <KeyboardAvoidingView behavior="padding" style={styles.keyboardArea}>
+    <SafeAreaView style={[styles.safe, screen === 'splash' && styles.splashSafe, (screen === 'login') && styles.loginSafe]}>
       <StatusBar backgroundColor="#fff" barStyle="dark-content" />
-      {screen !== 'splash' && screen !== 'login' && screen !== 'pin' && <View style={styles.header}>
-        <View><Text style={styles.brand}>BankSmartDev</Text><Text style={styles.headerTitle}>{pageTitle}</Text></View>
+      {showHeader && <View style={[styles.header, isApplicationStep && styles.applicationHeader]}>
+        {isApplicationStep && (
+          <TouchableOpacity onPress={goBack} style={styles.headerBack} accessibilityRole="button" accessibilityLabel="Kembali">
+            <Svg width={24} height={24} viewBox="0 0 24 24">
+              <Path d="M19 12H5m7-7-7 7 7 7" fill="none" stroke={PRIMARY} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+            </Svg>
+          </TouchableOpacity>
+        )}
+        <View style={styles.headerHeading}>
+          {!isApplicationStep && <Text style={styles.brand}>BankSmartDev</Text>}
+          <Text style={styles.headerTitle}>{pageTitle}</Text>
+        </View>
         <View style={styles.headerActions}>
           <View style={styles.demoPill}><Text style={styles.demoText}>DEMO</Text></View>
-          <TouchableOpacity onPress={confirmLogout} style={styles.logoutButton} accessibilityRole="button" accessibilityLabel="Keluar dari akun">
-            <Text style={styles.logoutGlyph}>↪</Text>
-            <Text style={styles.logoutText}>Keluar</Text>
-          </TouchableOpacity>
+          {screen === 'home' && (
+            <TouchableOpacity onPress={confirmLogout} style={styles.logoutButton} accessibilityRole="button" accessibilityLabel="Keluar dari akun">
+              <Text style={styles.logoutGlyph}>↪</Text>
+              <Text style={styles.logoutText}>Keluar</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>}
-      {screen !== 'splash' && screen !== 'login' && screen !== 'pin' && screen !== 'home' && screen !== 'done' && <View style={styles.progressWrap}><View style={styles.progressTrack}><View style={[styles.progressBar, { width: `${Math.min(progress || 5, 100)}%` }]} /></View><Text style={styles.progressText}>{stepNumber} / {stages.length + 5}</Text></View>}
+      {isApplicationStep && <View style={styles.progressWrap}><View style={styles.progressTrack}><View style={[styles.progressBar, { width: `${progress}%` }]} /></View><Text style={styles.progressText}>{stepNumber} / {totalSteps}</Text></View>}
 
-      <ScrollView contentContainerStyle={screen === 'splash' ? styles.splashScrollContent : screen === 'login' || screen === 'pin' ? styles.loginScrollContent : styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView style={styles.keyboardArea} contentContainerStyle={screen === 'splash' ? styles.splashScrollContent : screen === 'login' ? styles.loginScrollContent : styles.content} keyboardShouldPersistTaps="handled">
         {screen === 'splash' && <View style={styles.splashContent}>
           <BankSmartDevLogo size={116} />
           <Text style={styles.splashBrand}>BankSmartDev</Text>
@@ -397,28 +583,30 @@ export default function BankSmartDev() {
             <ActivityIndicator size="small" color={PRIMARY} />
             <Text style={styles.splashLoadingText}></Text>
           </View>
-          <Text style={styles.splashFootnote}>DEMO OFFLINE · TANPA BACKEND</Text>
+          <Text style={styles.splashFootnote}>PENGAJUAN KARTU KREDIT</Text>
         </View>}
-        {screen === 'login' && <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+        {screen === 'login' && (
           <View style={styles.loginContent}>
             <View style={styles.loginLogoContainer}>
               <BankSmartDevLogo size={100} />
               <Text style={styles.loginWordmark}>BankSmartDev</Text>
             </View>
             <Text style={styles.loginHeading}>Masuk ke BankSmartDev</Text>
-            <Text style={styles.loginSubheading}>Gunakan akun demo untuk melanjutkan simulasi.</Text>
+            <Text style={styles.loginSubheading}>Masuk dengan akun BankDevSmart.</Text>
             <TextInput
               style={styles.loginInput}
-              placeholder="Username"
+              placeholder="Email"
+              keyboardType="email-address"
               placeholderTextColor="#323232"
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="next"
+              submitBehavior="submit"
               value={username}
               editable={!isSubmitting}
               onChangeText={value => { setUsername(value); setLoginError(''); }}
               onSubmitEditing={() => passwordInput.current?.focus()}
-              accessibilityLabel="Username"
+              accessibilityLabel="Email"
             />
             <View style={styles.loginPasswordWrapper}>
               <TextInput
@@ -449,128 +637,127 @@ export default function BankSmartDev() {
             <TouchableOpacity style={[styles.loginButton, isSubmitting && styles.disabled]} onPress={submitLogin} disabled={isSubmitting} accessibilityRole="button">
               <Text style={styles.loginButtonText}>LOGIN</Text>
             </TouchableOpacity>
-            <View style={styles.demoAccountCard}>
-              <Text style={styles.demoAccountTitle}>AKUN DEMO</Text>
-              <Text style={styles.demoAccountText}>Username: {DEMO_USERNAME}</Text>
-              <Text style={styles.demoAccountText}>Password: {DEMO_PASSWORD}</Text>
-            </View>
           </View>
-        </TouchableWithoutFeedback>}
-
-        {screen === 'pin' && <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-          <View style={styles.loginContent}>
-            <View style={styles.loginLogoContainer}>
-              <BankSmartDevLogo size={100} />
-              <Text style={styles.loginWordmark}>BankSmartDev</Text>
-            </View>
-            <Text style={styles.loginHeading}>Verifikasi PIN</Text>
-            <Text style={styles.loginSubheading}>Masukkan PIN untuk melanjutkan sebagai {DEMO_USERNAME}.</Text>
-            <TextInput
-              style={[styles.loginInput, styles.authPinInput]}
-              placeholder="PIN 6 digit"
-              placeholderTextColor="#777783"
-              keyboardType="number-pad"
-              maxLength={6}
-              secureTextEntry
-              value={pin}
-              editable={!isSubmitting}
-              onChangeText={value => { setPin(value.replace(/\D/g, '').slice(0, 6)); setPinError(''); }}
-              onSubmitEditing={submitPin}
-              accessibilityLabel="PIN"
-            />
-            {!!pinError && <Text style={styles.loginError}>{pinError}</Text>}
-            <TouchableOpacity style={[styles.loginButton, isSubmitting && styles.disabled]} onPress={submitPin} disabled={isSubmitting} accessibilityRole="button">
-              <Text style={styles.loginButtonText}>LANJUTKAN</Text>
-            </TouchableOpacity>
-            <View style={styles.demoAccountCard}>
-              <Text style={styles.demoAccountTitle}>PIN DEMO</Text>
-              <Text style={styles.demoAccountText}>{DEMO_PIN}</Text>
-            </View>
-            <TouchableOpacity style={styles.pinBackButton} onPress={goBack} accessibilityRole="button">
-              <Text style={styles.pinBackText}>Kembali ke login</Text>
-            </TouchableOpacity>
-          </View>
-        </TouchableWithoutFeedback>}
+        )}
 
         {screen === 'home' && <>
-          <Text style={styles.heroTitle}>Selamat datang, Andi</Text><Text style={styles.body}>Pilih simulasi onboarding yang ingin dijalankan.</Text>
-          <TouchableOpacity onPress={() => { setFlow('only'); setScreen('product'); }} style={styles.flowCard}><CreditCardArtwork count={1} /><Text style={styles.cardEyebrow}>KARTU KREDIT</Text><Text style={styles.cardTitle}>CC Only · 1 Kartu</Text><Text style={styles.body}>Pengajuan satu kartu kredit tanpa bundling rekening.</Text><Text style={styles.cardLink}>Mulai pengajuan →</Text></TouchableOpacity>
-          <TouchableOpacity onPress={() => { setFlow('bundling'); setScreen('product'); }} style={styles.flowCard}><CreditCardArtwork count={2} /><Text style={styles.cardEyebrow}>KARTU + REKENING</Text><Text style={styles.cardTitle}>CC Bundling · 2 Kartu</Text><Text style={styles.body}>Pengajuan kartu kredit sekaligus pembukaan rekening.</Text><Text style={styles.cardLink}>Mulai pengajuan →</Text></TouchableOpacity>
+          <Text style={styles.heroTitle}>Selamat datang</Text><Text style={styles.body}>Pilih jenis pengajuan yang ingin diajukan.</Text>
+          <TouchableOpacity onPress={() => next('only')} disabled={isSubmitting} style={styles.flowCard}><CreditCardArtwork count={1} /><Text style={styles.cardEyebrow}>KARTU KREDIT</Text><Text style={styles.cardTitle}>CC Only · 1 Kartu</Text><Text style={styles.body}>Pengajuan satu kartu kredit tanpa bundling rekening.</Text><Text style={styles.cardLink}>Mulai pengajuan →</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => next('bundling')} disabled={isSubmitting} style={styles.flowCard}><CreditCardArtwork count={2} /><Text style={styles.cardEyebrow}>KARTU + REKENING</Text><Text style={styles.cardTitle}>CC Bundling · 2 Kartu</Text><Text style={styles.body}>Pengajuan kartu kredit sekaligus pembukaan rekening.</Text><Text style={styles.cardLink}>Mulai pengajuan →</Text></TouchableOpacity>
         </>}
 
         {screen === 'product' && <>
           <Text style={styles.heroTitle}>Pilih produk</Text><Text style={styles.body}>Pilih kartu yang ingin diajukan.</Text>
-          {['BankSmartDev Mastercard', 'BankSmartDev Visa', 'BankSmartDev Syariah'].map(item => <TouchableOpacity key={item} onPress={() => setProduct(item)} style={[styles.productCard, product === item && styles.productSelected]}><View style={[styles.radio, product === item && styles.radioSelected]} /><View style={{ flex: 1 }}><Text style={styles.productName}>{item}</Text><Text style={styles.hint}>Fitur dan manfaat kartu kredit</Text></View><Text style={styles.arrow}>›</Text></TouchableOpacity>)}
+          {products.map(item => <TouchableOpacity key={item.id} onPress={() => setProduct(item)} style={[styles.productCard, product?.id === item.id && styles.productSelected]}><View style={[styles.radio, product?.id === item.id && styles.radioSelected]} /><View style={{ flex: 1 }}><Text style={styles.productName}>{item.name}</Text><Text style={styles.hint}>Fitur dan manfaat kartu kredit</Text></View><Text style={styles.arrow}>›</Text></TouchableOpacity>)}
+          {products.length === 0 && <Text style={styles.body}>Belum ada kartu yang tersedia.</Text>}
         </>}
 
-        {screen === 'description' && <><View style={styles.productHero}><Text style={styles.productHeroSmall}>KARTU KREDIT PILIHAN</Text><CreditCardArtwork count={flow === 'only' ? 1 : 2} /><Text style={styles.productHeroTitle}>{product}</Text></View><Text style={styles.sectionTitle}>Ringkasan produk</Text><Text style={styles.body}>Nikmati kemudahan transaksi dan pembayaran dengan layanan BankSmartDev. Simulasi ini menampilkan alur onboarding tanpa mengirim data ke backend.</Text><View style={styles.notice}><Text style={styles.noticeText}>Mode hardcode: data yang kamu isi hanya digunakan di layar demo ini.</Text></View></>}
+        {screen === 'description' && <><View style={styles.productHero}><Text style={styles.productHeroSmall}>KARTU KREDIT PILIHAN</Text><CreditCardArtwork count={flow === 'only' ? 1 : 2} /><Text style={styles.productHeroTitle}>{product?.name}</Text></View><Text style={styles.sectionTitle}>Ringkasan produk</Text><Text style={styles.body}>Nikmati kemudahan transaksi dan pembayaran dengan layanan BankSmartDev. Lengkapi formulir untuk mengirim pengajuan.</Text><View style={styles.notice}><Text style={styles.noticeText}>Formulir dan dokumen dikirim saat pengajuan diselesaikan.</Text></View></>}
 
         {screen === 'form' && <><Text style={styles.body}>{currentStage.optional ? 'Bagian ini opsional, kamu bisa lanjut tanpa mengisi.' : 'Lengkapi informasi berikut untuk melanjutkan.'}</Text>{currentStage.fields.map(field => renderField(currentStage, field))}</>}
 
-        {screen === 'summary' && <><View style={styles.summaryTop}><Text style={styles.summaryRef}>NOMOR REFERENSI</Text><Text style={styles.summaryRefValue}>HARD-{flow === 'only' ? 'CC' : 'BND'}-000123</Text><Text style={styles.body}>{product} · {flow === 'only' ? 'CC Only' : 'CC Bundling'}</Text></View>{stages.map(stage => <View key={stage.id} style={styles.summarySection}><Text style={styles.sectionTitle}>{stage.title}</Text>{stage.fields.map(([label, type]) => <View key={label} style={styles.summaryRow}><Text style={styles.summaryLabel}>{label}</Text><Text style={styles.summaryValue}>{type === 'upload' ? values[`${stage.id}.${label}`]?.name || 'Belum dipilih' : values[`${stage.id}.${label}`] || '—'}</Text></View>)}<TouchableOpacity onPress={() => { setStep(stages.indexOf(stage)); setScreen('form'); }}><Text style={styles.editLink}>Ubah</Text></TouchableOpacity></View>)}</>}
+        {screen === 'summary' && <>
+          <View style={styles.summaryTop}>
+            <Text style={styles.summaryRef}>PRODUK PILIHAN</Text>
+            <Text style={styles.body}>{product?.name} · {flow === 'only' ? 'CC Only' : 'CC Bundling'}</Text>
+          </View>
+          {stages.map((stage, index) => (
+            <View key={stage.id} style={styles.summarySection}>
+              <Text style={styles.sectionTitle}>{stage.id === 'documents' ? 'Dokumen Terlampir' : stage.title}</Text>
+              {stage.fields.map(([label, type]) => {
+                const value = values[`${stage.id}.${label}`];
+                return type === 'upload' ? (
+                  <View key={label} style={[styles.summaryRow, styles.summaryAttachment]}>
+                    <View style={styles.uploadDetails}>
+                      <Text style={styles.uploadFileTitle}>{label}</Text>
+                      <Text style={styles.uploadFileMeta}>{value?.name || 'Belum dipilih'}</Text>
+                    </View>
+                    {!!value && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={`Lihat pratinjau ${label}`}
+                        onPress={() => setUploadPreview({ stageId: stage.id, label, file: value, reviewOnly: true })}
+                      >
+                        <Text style={styles.editLink}>Pratinjau</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : (
+                  <View key={label} style={styles.summaryRow}>
+                    <Text style={styles.summaryLabel}>{label}</Text>
+                    <Text style={styles.summaryValue}>{value || '—'}</Text>
+                  </View>
+                );
+              })}
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityLabel={stage.id === 'documents' ? 'Ubah dokumen terlampir' : `Ubah ${stage.title}`}
+                onPress={() => editSummarySection(index)}
+              >
+                <Text style={styles.editLink}>{stage.id === 'documents' ? 'Ubah Dokumen' : 'Ubah'}</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </>}
 
-        {screen === 'otp' && <><Text style={styles.heroTitle}>Verifikasi nomor handphone</Text><Text style={styles.body}>Kode demo dikirim ke nomor yang kamu daftarkan. Gunakan kode 123456 untuk melanjutkan.</Text><Text style={styles.label}>Kode OTP</Text><TextInput value={otp} onChangeText={text => setOtp(text.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" maxLength={6} style={[styles.input, styles.pinInput]} placeholder="6 digit" placeholderTextColor="#aaa" /></>}
+        {screen === 'otp' && <><Text style={styles.heroTitle}>Verifikasi nomor handphone</Text><Text style={styles.body}>Gunakan kode simulasi 123456. SMS tidak dikirim.</Text><Text style={styles.label}>Kode OTP</Text><TextInput value={otp} onChangeText={text => setOtp(text.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" secureTextEntry maxLength={6} style={[styles.input, styles.pinInput]} placeholder="6 digit" placeholderTextColor="#aaa" /></>}
 
-        {screen === 'privy' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>{signed ? '✓' : '✍'}</Text></View><Text style={styles.heroTitle}>Tanda tangan Privy</Text><Text style={styles.body}>Periksa dokumen pengajuan lalu lanjutkan simulasi tanda tangan digital.</Text><View style={styles.notice}><Text style={styles.noticeText}>Tidak ada OTP atau dokumen yang dikirim. Ini hanya simulasi alur Privy.</Text></View><TouchableOpacity style={styles.documentCard} onPress={() => setSigned(false)}><Text style={styles.documentIcon}>▤</Text><View><Text style={styles.productName}>Dokumen pengajuan kartu</Text><Text style={styles.hint}>Status: siap ditandatangani</Text></View></TouchableOpacity></>}
+        {screen === 'privy' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>{signed ? '✓' : '✍'}</Text></View><Text style={styles.heroTitle}>Tanda tangan Privy</Text><Text style={styles.body}>Periksa dokumen pengajuan lalu lanjutkan simulasi tanda tangan digital.</Text><View style={styles.notice}><Text style={styles.noticeText}>Tahap tanda tangan ini adalah simulasi dan tidak terhubung ke Privy.</Text></View><TouchableOpacity style={styles.documentCard} onPress={() => setSigned(false)}><Text style={styles.documentIcon}>▤</Text><View><Text style={styles.productName}>Dokumen pengajuan kartu</Text><Text style={styles.hint}>Status: siap ditandatangani</Text></View></TouchableOpacity></>}
 
-        {screen === 'account' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>✓</Text></View><Text style={styles.heroTitle}>Rekening berhasil disiapkan</Text><Text style={styles.body}>Tahap pembukaan rekening untuk simulasi bundling selesai.</Text><View style={styles.summaryTop}><Text style={styles.summaryRef}>JENIS REKENING</Text><Text style={styles.productName}>Rekening tabungan BankSmartDev</Text><Text style={styles.hint}>Nomor rekening demo: 8000 1234 5678</Text></View></>}
+        {screen === 'account' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>✓</Text></View><Text style={styles.heroTitle}>Simulasi pembukaan rekening</Text><Text style={styles.body}>Tahap pembukaan rekening untuk simulasi bundling selesai.</Text><View style={styles.summaryTop}><Text style={styles.summaryRef}>JENIS REKENING</Text><Text style={styles.productName}>Rekening tabungan BankSmartDev</Text><Text style={styles.hint}>Rekening bank tidak dibuat pada tahap simulasi ini.</Text></View></>}
 
-        {screen === 'done' && <><View style={styles.statusIcon}><Text style={styles.statusIconText}>✓</Text></View><Text style={styles.heroTitle}>Pengajuan selesai!</Text><Text style={styles.body}>Simulasi {flow === 'only' ? 'CC Only' : 'CC Bundling'} telah selesai. Nomor referensi kamu:</Text><View style={styles.summaryTop}><Text style={styles.summaryRef}>NOMOR REFERENSI</Text><Text style={styles.summaryRefValue}>HARD-{flow === 'only' ? 'CC' : 'BND'}-000123</Text><Text style={styles.body}>Status: Berhasil disubmit (simulasi)</Text></View><ActionButton title="KEMBALI KE BERANDA DEMO" onPress={() => { setScreen('home'); setStep(-1); setOtp(''); setSigned(false); }} /></>}
+        {screen === 'done' && <>
+          <View style={styles.statusIcon}><Text style={styles.statusIconText}>✓</Text></View>
+          <Text style={styles.heroTitle}>Pengajuan tersimpan</Text>
+          <View style={styles.summaryTop}>
+            <Text style={styles.summaryRef}>NOMOR REFERENSI</Text>
+            <Text style={styles.summaryRefValue}>{reference}</Text>
+            {confirmation?.email_status === 'sent' && <Text style={styles.body}>Buka tautan konfirmasi yang dikirim ke {values['personal.Email']} untuk meninjau data dan dokumen.</Text>}
+            {confirmation?.email_status === 'pending' && <>
+              <Text style={styles.body}>Email konfirmasi belum terkirim.</Text>
+              <ActionButton title="KIRIM ULANG EMAIL" onPress={retryConfirmationEmail} disabled={isSubmitting} />
+            </>}
+            {confirmation?.confirmation_path && <>
+              <Text style={styles.body}>Tautan berikut tersedia untuk pengujian lokal.</Text>
+              <ActionButton title="BUKA KONFIRMASI NASABAH" onPress={() => {
+                const url = confirmation.confirmation_url || confirmationPageUrl(confirmation.confirmation_path);
+                Linking.openURL(url).catch(() => Alert.alert('Tautan tidak dapat dibuka'));
+              }} />
+            </>}
+          </View>
+          <View style={styles.doneHomeButton}>
+            <ActionButton title="KEMBALI KE BERANDA" onPress={() => { setScreen('home'); setValues({}); setStep(-1); setOtp(''); setSigned(false); }} />
+          </View>
+        </>}
       </ScrollView>
 
-      {screen !== 'splash' && screen !== 'done' && screen !== 'login' && screen !== 'pin' && <View style={styles.footer}>
-        {screen !== 'home' && <ActionButton title="KEMBALI" secondary onPress={goBack} />}
-        <ActionButton title={screen === 'form' && currentStage.optional ? 'LEWATI' : screen === 'summary' ? 'KIRIM PENGAJUAN' : screen === 'otp' ? 'VERIFIKASI' : screen === 'privy' ? 'TANDA TANGANI' : screen === 'account' ? 'SELESAI' : 'LANJUT'} onPress={next} disabled={isSubmitting || (screen === 'otp' ? otp.length !== 6 : false)} />
+      {showHeader && screen !== 'done' && <View style={styles.footer}>
+        <ActionButton title={screen === 'form' && summaryEditOriginal ? 'SIMPAN PERUBAHAN' : screen === 'summary' ? 'LANJUT KE VERIFIKASI' : screen === 'otp' ? 'VERIFIKASI' : screen === 'privy' ? 'TANDA TANGANI' : screen === 'account' ? 'KIRIM PENGAJUAN' : 'LANJUT'} onPress={() => next()} disabled={isSubmitting || (screen === 'otp' && otp.length !== 6) || (screen === 'product' && !product)} />
       </View>}
-      {screen !== 'splash' && <Text style={styles.footerNote}>BANKSMARTDEV · SIMULASI OFFLINE</Text>}
+      {screen !== 'splash' && <Text style={styles.footerNote}>BANKSMARTDEV</Text>}
       <Spinner
         visible={isSubmitting}
-        textContent={screen === 'login' ? '' : screen === 'pin' ? 'Memverifikasi PIN demo...' : screen === 'summary' ? 'Memproses pengajuan demo...' : screen === 'otp' ? 'Memverifikasi kode demo...' : screen === 'privy' ? 'Memproses tanda tangan demo...' : screen === 'account' ? '' : ''}
+        textContent={screen === 'login' ? 'Sedang masuk…' : isFinalSubmission ? 'Mengirim pengajuan…' : screen === 'done' ? 'Mengirim email…' : 'Memuat langkah berikutnya…'}
         color={PRIMARY}
         overlayColor="rgba(20, 28, 44, 0.58)"
         textStyle={styles.submitSpinnerText}
         animation="fade"
       />
-      <Modal
-        visible={!!pendingUpload}
-        animationType="slide"
-        onRequestClose={() => setPendingUpload(null)}
-        statusBarTranslucent
-      >
-        <SafeAreaView style={styles.uploadReviewScreen}>
-          <View style={styles.uploadReviewHeader}>
-            <View>
-              <Text style={styles.uploadReviewTitle}>{pendingUpload?.label}</Text>
-              <Text style={styles.uploadReviewSubtitle}>Pratinjau file simulasi</Text>
-            </View>
-            <TouchableOpacity onPress={() => setPendingUpload(null)} accessibilityRole="button" accessibilityLabel="Tutup pratinjau">
-              <Text style={styles.uploadClose}>×</Text>
-            </TouchableOpacity>
-          </View>
-          <View style={styles.uploadReviewPreview}>
-            {activeUploadSample && (
-              <Image source={activeUploadSample.source} style={styles.uploadReviewImage} resizeMode="contain" />
-            )}
-          </View>
-          <View style={styles.uploadReviewInfo}>
-            <Text style={styles.uploadReviewFileName}>{activeUploadSample?.name}</Text>
-            <Text style={styles.uploadReviewNote}>Contoh lokal untuk demo. Tidak membuka kamera atau mengirim file.</Text>
-          </View>
-          <View style={styles.uploadReviewActions}>
-            <TouchableOpacity style={styles.uploadReviewSecondaryButton} onPress={chooseAnotherUploadSample} accessibilityRole="button">
-              <Text style={styles.uploadReviewSecondaryText}>{activeUploadSample?.kind === 'document' ? 'PILIH FILE LAIN' : 'AMBIL ULANG'}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.uploadReviewPrimaryButton} onPress={confirmUpload} accessibilityRole="button">
-              <Text style={styles.uploadReviewPrimaryText}>{activeUploadSample?.kind === 'document' ? 'GUNAKAN FILE' : 'GUNAKAN FOTO'}</Text>
-            </TouchableOpacity>
-          </View>
-        </SafeAreaView>
-      </Modal>
+      {uploadPreview && <UploadPreview
+        preview={uploadPreview}
+        onClose={() => setUploadPreview(null)}
+        onUse={() => {
+          setField(uploadPreview.stageId, uploadPreview.label, uploadPreview.file);
+          setUploadPreview(null);
+        }}
+      />}
     </SafeAreaView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardArea: { flex: 1, backgroundColor: '#fff' },
   safe: { flex: 1, backgroundColor: '#f6f7f9' },
   splashSafe: { backgroundColor: '#fff' },
   splashScrollContent: { flexGrow: 1 },
@@ -588,21 +775,18 @@ const styles = StyleSheet.create({
   loginHeading: { color: '#25243a', fontSize: 23, fontWeight: '700', textAlign: 'center', marginBottom: 6 },
   loginSubheading: { color: '#777783', fontSize: 13, lineHeight: 19, textAlign: 'center', marginBottom: 24 },
   loginInput: { height: 50, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#b8b8bf', color: '#323232', fontSize: 15, paddingHorizontal: 10, marginBottom: 20 },
-  authPinInput: { textAlign: 'center', letterSpacing: 10, fontSize: 22 },
   loginPasswordWrapper: { position: 'relative', marginBottom: 4 },
   loginPasswordInput: { paddingRight: 52, marginBottom: 20 },
   passwordVisibility: { position: 'absolute', top: 0, right: 0, width: 48, height: 50, alignItems: 'center', justifyContent: 'center' },
   loginError: { color: '#b42318', fontSize: 12, lineHeight: 18, marginBottom: 12 },
   loginButton: { minHeight: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: PRIMARY, paddingVertical: 15, borderRadius: 30, marginTop: 6 },
   loginButtonText: { color: '#fff', fontSize: 14, fontWeight: '800', letterSpacing: 0.6 },
-  demoAccountCard: { marginTop: 24, paddingVertical: 15, paddingHorizontal: 18, borderWidth: 1, borderColor: '#d8e5f4', borderRadius: 16, backgroundColor: '#f5f9ff' },
-  demoAccountTitle: { color: PRIMARY, fontSize: 11, fontWeight: '800', letterSpacing: 1, textAlign: 'center', marginBottom: 6 },
-  demoAccountText: { color: '#666', fontSize: 13, lineHeight: 20, textAlign: 'center' },
-  pinBackButton: { alignSelf: 'center', padding: 14, marginTop: 3 },
-  pinBackText: { color: PRIMARY, fontSize: 13, fontWeight: '700' },
-  header: { backgroundColor: '#fff', paddingHorizontal: 22, paddingVertical: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#ececf0' },
-  brand: { color: PRIMARY, letterSpacing: 0.5, fontSize: 12, fontWeight: '800' },
-  headerTitle: { color: INK, fontWeight: '700', fontSize: 18, marginTop: 4 },
+  header: { backgroundColor: '#fff', paddingHorizontal: 22, paddingVertical: 15, flexDirection: 'row', alignItems: 'center', gap: 10, borderBottomWidth: 1, borderBottomColor: '#ececf0' },
+  applicationHeader: { paddingTop: 25 },
+  headerBack: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerHeading: { flex: 1 },
+  brand: { color: PRIMARY, letterSpacing: 0.5, fontSize: 12, fontWeight: '800', marginBottom: 4 },
+  headerTitle: { color: INK, fontWeight: '700', fontSize: 18 },
   demoPill: { backgroundColor: '#eef5ff', borderRadius: 12, paddingVertical: 6, paddingHorizontal: 10 },
   demoText: { color: PRIMARY, fontWeight: '800', fontSize: 10, letterSpacing: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -611,7 +795,6 @@ const styles = StyleSheet.create({
   logoutGlyph: { color: PRIMARY, fontSize: 16, fontWeight: '800' },
   passwordVisibilityText: { color: '#666', fontSize: 20 },
   uploadFileType: { color: PRIMARY, fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
-  uploadClose: { color: INK, fontSize: 26, lineHeight: 28, paddingHorizontal: 6 },
   progressWrap: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 22, paddingTop: 12, gap: 10 },
   progressTrack: { height: 5, flex: 1, backgroundColor: '#e6e6eb', borderRadius: 5, overflow: 'hidden' },
   progressBar: { height: 5, backgroundColor: PRIMARY, borderRadius: 5 },
@@ -621,14 +804,15 @@ const styles = StyleSheet.create({
   body: { color: MUTED, fontSize: 14, lineHeight: 21, marginBottom: 18 },
   label: { color: INK, fontSize: 14, fontWeight: '700', marginBottom: 8, marginTop: 8 },
   input: { minHeight: 48, borderWidth: 1, borderColor: '#d8d9df', borderRadius: 10, paddingHorizontal: 14, color: INK, backgroundColor: '#fff', fontSize: 15 },
+  disabledInput: { backgroundColor: '#eaecef' },
   pinInput: { height: 60, textAlign: 'center', fontSize: 24, letterSpacing: 10, marginTop: 8 },
   hint: { color: MUTED, fontSize: 12, marginTop: 5 },
+  fieldError: { color: '#b42318', fontWeight: '700' },
+  inputErrorInset: { marginLeft: 15 },
   action: { minHeight: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: PRIMARY, borderRadius: 12, paddingHorizontal: 18, flex: 1 },
   actionText: { color: '#fff', fontSize: 13, fontWeight: '800', letterSpacing: 0.4 },
-  secondaryAction: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#d9d9df' },
-  secondaryText: { color: INK },
   disabled: { opacity: 0.45 },
-  footer: { backgroundColor: '#fff', flexDirection: 'row', gap: 12, paddingHorizontal: 18, paddingVertical: 14, borderTopWidth: 1, borderColor: '#eeeef1' },
+  footer: { backgroundColor: '#fff', flexDirection: 'row', paddingHorizontal: 18, paddingVertical: 14, borderTopWidth: 1, borderColor: '#eeeef1' },
   footerNote: { textAlign: 'center', color: '#a1a1aa', backgroundColor: '#fff', paddingBottom: 8, fontSize: 9, letterSpacing: 1.2 },
   submitSpinnerText: { color: '#fff', fontSize: 14, fontWeight: '700', marginTop: 12 },
   flowCard: { backgroundColor: '#fff', borderRadius: 16, padding: 18, marginBottom: 14, borderWidth: 1, borderColor: '#e8e8ed' },
@@ -660,27 +844,19 @@ const styles = StyleSheet.create({
   uploadFileTitle: { color: INK, fontSize: 12, fontWeight: '700' },
   uploadFileMeta: { color: MUTED, fontSize: 10, lineHeight: 15, marginTop: 4 },
   uploadRemove: { color: '#b42318', fontSize: 10, fontWeight: '700', marginTop: 5 },
-  uploadButton: { minWidth: 58, alignItems: 'center', justifyContent: 'center', backgroundColor: PRIMARY, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 10 },
+  uploadActions: { gap: 6 },
+  uploadButton: { minWidth: 82, minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: PRIMARY, borderRadius: 8, paddingHorizontal: 8 },
+  uploadButtonOutline: { backgroundColor: '#fff', borderWidth: 1, borderColor: PRIMARY },
   uploadButtonText: { color: '#fff', fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
-  uploadReviewScreen: { flex: 1, backgroundColor: '#fff', paddingHorizontal: 20, paddingTop: 18, paddingBottom: 14 },
-  uploadReviewHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
-  uploadReviewTitle: { color: INK, fontSize: 18, fontWeight: '800' },
-  uploadReviewSubtitle: { color: MUTED, fontSize: 12, marginTop: 4 },
-  uploadReviewPreview: { flex: 1, minHeight: 220, backgroundColor: '#f4f6f9', borderRadius: 16, alignItems: 'center', justifyContent: 'center', padding: 14 },
-  uploadReviewImage: { width: '100%', height: '100%' },
-  uploadReviewInfo: { paddingVertical: 16 },
-  uploadReviewFileName: { color: INK, fontSize: 13, fontWeight: '700', marginBottom: 5 },
-  uploadReviewNote: { color: MUTED, fontSize: 11, lineHeight: 16 },
-  uploadReviewActions: { flexDirection: 'row', gap: 10 },
-  uploadReviewSecondaryButton: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, backgroundColor: '#f5f9ff', borderWidth: 1, borderColor: PRIMARY, borderRadius: 12 },
-  uploadReviewSecondaryText: { color: PRIMARY, fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
-  uploadReviewPrimaryButton: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, backgroundColor: PRIMARY, borderRadius: 12 },
-  uploadReviewPrimaryText: { color: '#fff', fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
+  uploadButtonOutlineText: { color: PRIMARY },
+  uploadView: { color: PRIMARY, fontSize: 11, fontWeight: '700', marginTop: 3 },
   summaryTop: { backgroundColor: '#fff', borderRadius: 14, padding: 17, marginBottom: 15, borderWidth: 1, borderColor: '#e8e8ed' },
+  doneHomeButton: { marginHorizontal: 18 },
   summaryRef: { color: MUTED, fontSize: 10, letterSpacing: 1, fontWeight: '700' },
   summaryRefValue: { color: PRIMARY, fontSize: 20, fontWeight: '800', marginVertical: 6 },
   summarySection: { backgroundColor: '#fff', borderRadius: 12, padding: 15, marginBottom: 12 },
   summaryRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 9, borderTopWidth: 1, borderColor: '#f0f0f3', gap: 8 },
+  summaryAttachment: { alignItems: 'center' },
   summaryLabel: { color: MUTED, fontSize: 12, flex: 1 },
   summaryValue: { color: INK, fontSize: 12, fontWeight: '600', flex: 1, textAlign: 'right' },
   editLink: { color: PRIMARY, fontWeight: '700', marginTop: 10, textAlign: 'right' },
