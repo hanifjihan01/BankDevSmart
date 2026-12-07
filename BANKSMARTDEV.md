@@ -1,6 +1,6 @@
-# BankSmartDev Demo
+# BankDevSmart
 
-Project ini dipangkas untuk alur demo offline BankSmartDev: splash, login dan PIN hardcode, simulasi CC Only/CC Bundling, unggah contoh lokal, serta alur selesai. Tidak ada koneksi backend.
+Aplikasi React Native ini menggunakan backend Laravel di Reverhost melalui HTTPS untuk login, pengajuan CC Only atau CC Bundling, penyimpanan dokumen, dan pengiriman tautan konfirmasi nasabah.
 
 ## Menjalankan Android
 
@@ -15,10 +15,10 @@ Di terminal lain jalankan:
 npm run android
 ```
 
-- Username: `demo`
-- Password: `123456`
-- PIN: `123456`
-- OTP demo: `123456`
-- Gambar KTP, selfie, dan dokumen adalah contoh lokal yang digunakan oleh preview demo.
+## Akun uji
 
-Entry aplikasi Android/iOS memakai `index.js`; layar demo ada di `app/views/BankSmartDev.js`.
+Masuk dengan email `demo@bankdevsmart.example`. Minta sandi akun uji kepada pengelola proyek dan gunakan data dummy saat mengajukan.
+
+Kode OTP simulasi adalah `123456`. SMS tidak dikirim. Emulator Android memakai berkas contoh. Di HP fisik, foto KTP dan selfie bisa diambil dengan kamera atau dipilih dari perangkat, dan dokumen penghasilan diunggah sebagai PDF.
+
+Titik masuk aplikasi ada di `index.js`. Layar pengajuan ada di `app/views/BankSmartDev.js`.
